@@ -1,3 +1,4 @@
+
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap');
 
 :root {
@@ -1167,5 +1168,90 @@ input::placeholder, textarea::placeholder {
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+/* CUSTOM SIGN OUT CONFIRMATION POPUP */
+
+.logout-modal {
+  width: 100%;
+  max-width: 410px;
+  padding: 34px;
+  border: 1px solid rgba(249, 168, 212, .16);
+  border-radius: 20px;
+  background: #211522;
+  text-align: center;
+  box-shadow: 0 25px 80px rgba(0, 0, 0, .5);
+  animation: deletePopup .2s ease-out;
+}
+
+.logout-warning-icon {
+  width: 62px;
+  height: 62px;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 20px;
+  border-radius: 18px;
+  color: #fda4af;
+  background: rgba(190, 24, 93, .16);
+}
+
+.logout-modal h2 {
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 24px;
+  margin: 10px 0 12px;
+  color: #fff1f5;
+}
+
+.logout-modal p {
+  color: #b09aa8;
+  font-size: 13px;
+  line-height: 1.8;
+  margin-bottom: 25px;
+}
+
+.logout-modal-actions {
+  display: flex;
+  gap: 11px;
+}
+
+.logout-modal-actions button {
+  flex: 1;
+  min-height: 43px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 11px 9px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: .2s;
+}
+
+.cancel-logout-button {
+  color: #f5dce7;
+  border: 1px solid var(--border);
+  background: #291827;
+}
+
+.cancel-logout-button:hover {
+  background: #382337;
+}
+
+.confirm-logout-button {
+  color: white;
+  border: 1px solid #be185d;
+  background: linear-gradient(110deg, #9f1239, #be185d);
+}
+
+.confirm-logout-button:hover {
+  background: #9f1239;
+}
+
+@media (max-width: 460px) {
+  .logout-modal {
+    padding: 25px 20px;
   }
 }

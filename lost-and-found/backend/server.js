@@ -8,9 +8,11 @@ const jwt = require('jsonwebtoken')
 const multer = require('multer')
 const path = require('path')
 const fs = require('fs')
+const { OAuth2Client } = require('google-auth-library')
 
 dotenv.config()
 
+const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID)
 const app = express()
 
 // ================= BASIC CONFIGURATION =================
@@ -26,27 +28,20 @@ if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true })
 }
 
-// Serve uploaded images
 app.use('/uploads', express.static(uploadDir))
 
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, uploadDir)
-  },
-
+  destination: (req, file, cb) => cb(null, uploadDir),
   filename: (req, file, cb) => {
     const extension = path.extname(file.originalname).toLowerCase()
     const uniqueName = `${Date.now()}-${Math.round(Math.random() * 1e9)}${extension}`
-
     cb(null, uniqueName)
   }
 })
 
 const upload = multer({
   storage,
-  limits: {
-    fileSize: 5 * 1024 * 1024
-  },
+  limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const allowedTypes = ['image/jpeg', 'image/png', 'image/webp']
 
@@ -58,7 +53,6 @@ const upload = multer({
   }
 })
 
-// Delete an uploaded image safely
 function deleteImage(imageUrl) {
   if (!imageUrl) return
 
@@ -86,7 +80,11 @@ const userSchema = new mongoose.Schema({
   },
   password: {
     type: String,
-    required: true
+    default: null
+  },
+  googleId: {
+    type: String,
+    default: null
   },
   role: {
     type: String,
@@ -138,8 +136,42 @@ const itemSchema = new mongoose.Schema({
   }
 }, { timestamps: true })
 
+// ================= CLAIM MODEL =================
+
+const claimSchema = new mongoose.Schema({
+  item: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Item',
+    required: true
+  },
+  claimant: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    required: true
+  },
+  message: {
+    type: String,
+    required: true,
+    trim: true
+  },
+  status: {
+    type: String,
+    enum: ['Pending', 'Approved', 'Rejected', 'Completed'],
+    default: 'Pending'
+  },
+  reviewedAt: {
+    type: Date,
+    default: null
+  },
+  completedAt: {
+    type: Date,
+    default: null
+  }
+}, { timestamps: true })
+
 const User = mongoose.model('User', userSchema)
 const Item = mongoose.model('Item', itemSchema)
+const Claim = mongoose.model('Claim', claimSchema)
 
 // ================= AUTHENTICATION =================
 
@@ -168,7 +200,7 @@ function authenticateToken(req, res, next) {
 app.get('/', (req, res) => {
   res.json({
     success: true,
-    message: 'Lost & Found MERN API is running',
+    message: 'Findora API is running',
     database: mongoose.connection.readyState === 1
       ? 'Connected'
       : 'Disconnected'
@@ -193,8 +225,10 @@ app.post('/api/auth/register', async (req, res) => {
       })
     }
 
+    const normalizedEmail = email.toLowerCase().trim()
+
     const existingUser = await User.findOne({
-      email: email.toLowerCase()
+      email: normalizedEmail
     })
 
     if (existingUser) {
@@ -207,7 +241,7 @@ app.post('/api/auth/register', async (req, res) => {
 
     const user = await User.create({
       name,
-      email,
+      email: normalizedEmail,
       password: hashedPassword
     })
 
@@ -242,20 +276,18 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const user = await User.findOne({
-      email: email.toLowerCase()
+      email: email.toLowerCase().trim()
     })
 
-    if (!user || !(await bcrypt.compare(password, user.password))) {
+    if (!user || !user.password ||
+      !(await bcrypt.compare(password, user.password))) {
       return res.status(401).json({
         message: 'Invalid email or password'
       })
     }
 
     const token = jwt.sign(
-      {
-        id: user._id,
-        role: user.role
-      },
+      { id: user._id, role: user.role },
       process.env.JWT_SECRET,
       { expiresIn: '1d' }
     )
@@ -275,6 +307,98 @@ app.post('/api/auth/login', async (req, res) => {
 
     res.status(500).json({
       message: 'Login failed'
+    })
+  }
+})
+
+// ================= GOOGLE LOGIN =================
+
+app.post('/api/auth/google', async (req, res) => {
+  try {
+    const { credential } = req.body
+
+    if (!credential) {
+      return res.status(400).json({
+        message: 'Google credential is required'
+      })
+    }
+
+    if (!process.env.GOOGLE_CLIENT_ID) {
+      return res.status(500).json({
+        message: 'Google sign-in is not configured'
+      })
+    }
+
+    const ticket = await googleClient.verifyIdToken({
+      idToken: credential,
+      audience: process.env.GOOGLE_CLIENT_ID
+    })
+
+    const payload = ticket.getPayload()
+
+    if (!payload || payload.email_verified !== true || !payload.email) {
+      return res.status(401).json({
+        message: 'Google account email is not verified'
+      })
+    }
+
+    const email = payload.email.toLowerCase().trim()
+
+    if (!email.endsWith('@rvu.edu.in')) {
+      return res.status(403).json({
+        message: 'Please use your @rvu.edu.in account'
+      })
+    }
+
+    if (payload.hd && payload.hd.toLowerCase() !== 'rvu.edu.in') {
+      return res.status(403).json({
+        message: 'This Google account is not part of RV University'
+      })
+    }
+
+    let user = await User.findOne({ email })
+
+    if (user) {
+      if (user.googleId && user.googleId !== payload.sub) {
+        return res.status(403).json({
+          message: 'This account is linked to a different Google identity'
+        })
+      }
+
+      if (!user.googleId) {
+        user.googleId = payload.sub
+        await user.save()
+      }
+    } else {
+      user = await User.create({
+        name: payload.name || email.split('@')[0],
+        email,
+        googleId: payload.sub,
+        role: 'student'
+      })
+    }
+
+    const token = jwt.sign(
+      { id: user._id, role: user.role },
+      process.env.JWT_SECRET,
+      { expiresIn: '1d' }
+    )
+
+    res.json({
+      message: 'Google login successful',
+      token,
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role
+      }
+    })
+  } catch (error) {
+    console.error('Google login error:', error.message)
+
+    res.status(401).json({
+      message: 'Google sign-in failed. Please try again.'
     })
   }
 })
@@ -370,7 +494,7 @@ app.get('/api/items/mine', authenticateToken, async (req, res) => {
   }
 })
 
-// ================= CREATE ITEM WITH IMAGE =================
+// ================= CREATE ITEM =================
 
 app.post(
   '/api/items',
@@ -392,6 +516,14 @@ app.post(
 
         return res.status(400).json({
           message: 'Please complete all fields'
+        })
+      }
+
+      if (!['Lost', 'Found'].includes(type)) {
+        if (req.file) deleteImage(`/uploads/${req.file.filename}`)
+
+        return res.status(400).json({
+          message: 'Invalid item type'
         })
       }
 
@@ -422,7 +554,7 @@ app.post(
   }
 )
 
-// ================= UPDATE ITEM WITH OPTIONAL IMAGE =================
+// ================= UPDATE ITEM =================
 
 app.patch(
   '/api/items/:id',
@@ -443,14 +575,21 @@ app.patch(
         })
       }
 
+      if (item.status !== 'Open') {
+        if (req.file) deleteImage(`/uploads/${req.file.filename}`)
+
+        return res.status(400).json({
+          message: 'Only open items can be edited'
+        })
+      }
+
       const allowedFields = [
         'name',
         'category',
         'type',
         'location',
         'date',
-        'description',
-        'status'
+        'description'
       ]
 
       allowedFields.forEach(field => {
@@ -486,7 +625,7 @@ app.patch(
 
 app.delete('/api/items/:id', authenticateToken, async (req, res) => {
   try {
-    const item = await Item.findOneAndDelete({
+    const item = await Item.findOne({
       _id: req.params.id,
       owner: req.user.id
     })
@@ -496,6 +635,15 @@ app.delete('/api/items/:id', authenticateToken, async (req, res) => {
         message: 'Item not found or not yours'
       })
     }
+
+    if (item.status === 'Claimed') {
+      return res.status(400).json({
+        message: 'A claimed item cannot be deleted'
+      })
+    }
+
+    await Claim.deleteMany({ item: item._id })
+    await item.deleteOne()
 
     deleteImage(item.image)
 
@@ -507,6 +655,293 @@ app.delete('/api/items/:id', authenticateToken, async (req, res) => {
 
     res.status(500).json({
       message: 'Could not delete item'
+    })
+  }
+})
+
+// ================= SUBMIT A CLAIM =================
+
+app.post('/api/items/:id/claims', authenticateToken, async (req, res) => {
+  try {
+    const { message } = req.body
+
+    if (!message || !message.trim()) {
+      return res.status(400).json({
+        message: 'Please explain why you are claiming this item'
+      })
+    }
+
+    const item = await Item.findById(req.params.id)
+
+    if (!item) {
+      return res.status(404).json({
+        message: 'Item not found'
+      })
+    }
+
+    if (item.type !== 'Found') {
+      return res.status(400).json({
+        message: 'Only found items can receive claims'
+      })
+    }
+
+    if (item.status !== 'Open') {
+      return res.status(400).json({
+        message: 'This item is no longer available for claims'
+      })
+    }
+
+    if (item.owner.toString() === req.user.id) {
+      return res.status(403).json({
+        message: 'You cannot claim your own report'
+      })
+    }
+
+    const existingClaim = await Claim.findOne({
+      item: item._id,
+      claimant: req.user.id,
+      status: { $in: ['Pending', 'Approved'] }
+    })
+
+    if (existingClaim) {
+      return res.status(409).json({
+        message: 'You already have an active claim for this item'
+      })
+    }
+
+    const claim = await Claim.create({
+      item: item._id,
+      claimant: req.user.id,
+      message: message.trim()
+    })
+
+    res.status(201).json({
+      message: 'Claim submitted successfully',
+      claim
+    })
+  } catch (error) {
+    console.error('Submit claim error:', error)
+
+    res.status(500).json({
+      message: 'Could not submit claim'
+    })
+  }
+})
+
+// ================= GET MY CLAIMS =================
+
+app.get('/api/claims/mine', authenticateToken, async (req, res) => {
+  try {
+    const sent = await Claim.find({
+      claimant: req.user.id
+    })
+      .populate({
+        path: 'item',
+        populate: { path: 'owner', select: 'name email' }
+      })
+      .sort({ createdAt: -1 })
+
+    const myItems = await Item.find({
+      owner: req.user.id
+    }).select('_id')
+
+    const itemIds = myItems.map(item => item._id)
+
+    const received = await Claim.find({
+      item: { $in: itemIds }
+    })
+      .populate('claimant', 'name email')
+      .populate('item', 'name category type image location status')
+      .sort({ createdAt: -1 })
+
+    res.json({
+      success: true,
+      sent,
+      received
+    })
+  } catch (error) {
+    console.error('Fetch claims error:', error)
+
+    res.status(500).json({
+      message: 'Could not fetch claims'
+    })
+  }
+})
+
+// ================= GET CLAIMS FOR MY ITEM =================
+
+app.get('/api/items/:id/claims', authenticateToken, async (req, res) => {
+  try {
+    const item = await Item.findOne({
+      _id: req.params.id,
+      owner: req.user.id
+    })
+
+    if (!item) {
+      return res.status(404).json({
+        message: 'Item not found or not yours'
+      })
+    }
+
+    const claims = await Claim.find({
+      item: item._id
+    })
+      .populate('claimant', 'name email')
+      .sort({ createdAt: -1 })
+
+    res.json({
+      success: true,
+      claims
+    })
+  } catch (error) {
+    console.error('Fetch item claims error:', error)
+
+    res.status(500).json({
+      message: 'Could not fetch item claims'
+    })
+  }
+})
+
+// ================= APPROVE OR REJECT CLAIM =================
+
+app.patch('/api/claims/:id/review', authenticateToken, async (req, res) => {
+  try {
+    const decision = req.body.decision
+
+    if (!['approve', 'reject'].includes(decision)) {
+      return res.status(400).json({
+        message: 'Decision must be approve or reject'
+      })
+    }
+
+    const claim = await Claim.findById(req.params.id)
+
+    if (!claim) {
+      return res.status(404).json({
+        message: 'Claim not found'
+      })
+    }
+
+    const item = await Item.findById(claim.item)
+
+    if (!item || item.owner.toString() !== req.user.id) {
+      return res.status(403).json({
+        message: 'Only the item owner can review this claim'
+      })
+    }
+
+    if (claim.status !== 'Pending') {
+      return res.status(400).json({
+        message: 'This claim has already been reviewed'
+      })
+    }
+
+    if (decision === 'reject') {
+      claim.status = 'Rejected'
+      claim.reviewedAt = new Date()
+      await claim.save()
+
+      return res.json({
+        message: 'Claim rejected successfully',
+        claim
+      })
+    }
+
+    const updatedItem = await Item.findOneAndUpdate(
+      { _id: item._id, status: 'Open' },
+      { $set: { status: 'Claimed' } },
+      { new: true }
+    )
+
+    if (!updatedItem) {
+      return res.status(409).json({
+        message: 'This item is no longer available'
+      })
+    }
+
+    claim.status = 'Approved'
+    claim.reviewedAt = new Date()
+
+    try {
+      await claim.save()
+    } catch (error) {
+      await Item.findByIdAndUpdate(item._id, {
+        $set: { status: 'Open' }
+      })
+      throw error
+    }
+
+    // Reject other pending claims for this item.
+    await Claim.updateMany(
+      {
+        item: item._id,
+        _id: { $ne: claim._id },
+        status: 'Pending'
+      },
+      {
+        $set: {
+          status: 'Rejected',
+          reviewedAt: new Date()
+        }
+      }
+    )
+
+    res.json({
+      message: 'Claim approved successfully',
+      claim
+    })
+  } catch (error) {
+    console.error('Review claim error:', error)
+
+    res.status(500).json({
+      message: 'Could not review claim'
+    })
+  }
+})
+
+// ================= CONFIRM ITEM RECOVERY =================
+
+app.patch('/api/claims/:id/complete', authenticateToken, async (req, res) => {
+  try {
+    const claim = await Claim.findById(req.params.id)
+
+    if (!claim) {
+      return res.status(404).json({
+        message: 'Claim not found'
+      })
+    }
+
+    const item = await Item.findById(claim.item)
+
+    if (!item || item.owner.toString() !== req.user.id) {
+      return res.status(403).json({
+        message: 'Only the item owner can confirm recovery'
+      })
+    }
+
+    if (claim.status !== 'Approved' || item.status !== 'Claimed') {
+      return res.status(400).json({
+        message: 'Only approved claims can be marked as recovered'
+      })
+    }
+
+    item.status = 'Resolved'
+    claim.status = 'Completed'
+    claim.completedAt = new Date()
+
+    await item.save()
+    await claim.save()
+
+    res.json({
+      message: 'Item marked as recovered successfully',
+      claim,
+      item
+    })
+  } catch (error) {
+    console.error('Complete claim error:', error)
+
+    res.status(500).json({
+      message: 'Could not complete recovery'
     })
   }
 })
@@ -528,7 +963,7 @@ app.use((err, req, res, next) => {
     })
   }
 
-  if (err.message.includes('Only JPG, PNG and WEBP')) {
+  if (err.message && err.message.includes('Only JPG, PNG and WEBP')) {
     return res.status(400).json({
       message: err.message
     })

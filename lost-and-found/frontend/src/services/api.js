@@ -22,6 +22,8 @@ async function request(endpoint, options = {}) {
 }
 
 export const api = {
+  // ================= AUTHENTICATION =================
+
   register: (userData) =>
     request('/api/auth/register', {
       method: 'POST',
@@ -34,10 +36,18 @@ export const api = {
       body: JSON.stringify(credentials)
     }),
 
+  googleLogin: (credential) =>
+    request('/api/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({ credential })
+    }),
+
   getProfile: (token) =>
     request('/api/auth/me', {
       headers: { Authorization: `Bearer ${token}` }
     }),
+
+  // ================= ITEMS =================
 
   getItems: (params = {}) => {
     const query = new URLSearchParams(params).toString()
@@ -67,5 +77,38 @@ export const api = {
     request(`/api/items/${id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` }
+    }),
+
+  // ================= CLAIM MANAGEMENT =================
+
+  createClaim: (itemId, message, token) =>
+    request(`/api/items/${itemId}/claims`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ message })
+    }),
+
+  getMyClaims: (token) =>
+    request('/api/claims/mine', {
+      headers: { Authorization: `Bearer ${token}` }
+    }),
+
+  getItemClaims: (itemId, token) =>
+    request(`/api/items/${itemId}/claims`, {
+      headers: { Authorization: `Bearer ${token}` }
+    }),
+
+  reviewClaim: (claimId, decision, token) =>
+    request(`/api/claims/${claimId}/review`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ decision })
+    }),
+
+  completeClaim: (claimId, token) =>
+    request(`/api/claims/${claimId}/complete`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({})
     })
 }
